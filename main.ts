@@ -11,7 +11,7 @@
 // on the grader, or MAKEFUN_OUTPUT_DIR when set (local runs). It is
 // deterministic: files are copied in sorted order and the dossier is a
 // pure function of the files, so two runs write identical bytes.
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
@@ -41,15 +41,40 @@ if (!existsSync(gameDir)) fail('game/ is missing from the repository');
 if (!existsSync(shotsDir)) fail('screenshots/ is missing from the repository');
 
 // Start from an empty output directory so a stale file can never leak in.
-rmSync(outputDir, { recursive: true, force: true });
+// The output directory itself is never removed: on the grader it is a mount
+// point owned by root, which the program may write inside but may not remove,
+// rename or chmod — so only the entries inside it are cleared.
 mkdirSync(outputDir, { recursive: true });
+for (const entry of readdirSync(outputDir)) {
+  rmSync(join(outputDir, entry), { recursive: true, force: true });
+}
 
 // Copy both trees verbatim, sorted, so the run is reproducible.
 for (const name of ['game', 'screenshots']) {
   cpSync(join(repoRoot, name), join(outputDir, name), { recursive: true });
 }
 
+// The copies inherit the repository's read-only modes (0444 files, 0555
+// directories on the grader), which would stop a later run from clearing
+// them — and would leave fresh files unreadable by the grader's other user
+// under a strict umask — so every copied file is made 0644 and every
+// directory 0755. Only entries inside the output directory are touched,
+// never the output directory itself.
+for (const name of ['game', 'screenshots']) {
+  const stack = [join(outputDir, name)];
+  while (stack.length > 0) {
+    const path = stack.pop()!;
+    if (lstatSync(path).isDirectory()) {
+      chmodSync(path, 0o755);
+      for (const entry of readdirSync(path)) stack.push(join(path, entry));
+    } else {
+      chmodSync(path, 0o644);
+    }
+  }
+}
+
 const dossier = buildDossier(outputDir, DOSSIER_CAPS);
 writeFileSync(join(outputDir, 'dossier.json'), dossier);
+chmodSync(join(outputDir, 'dossier.json'), 0o644);
 
 console.log(`prism-panic: wrote ${outputDir} (dossier.json ${dossier.length} bytes)`);
